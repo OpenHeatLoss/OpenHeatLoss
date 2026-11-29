@@ -520,18 +520,17 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
             {isEN12831 && totalTypicalLoad > 0 && (
               <div className="mt-3 pt-3 border-t border-gray-200 text-xs text-gray-600">
                 <span className="font-semibold">Typical load at Te,ref ({project.referenceTemp ?? 10.6}°C):</span>
-                {' '}{totalTypicalLoad.toFixed(2)} kW — verify heat pump can modulate to this level
-                without short-cycling (CIBSE DHDG 2026 section 5.7.2).
+                {' '}{totalTypicalLoad.toFixed(2)} kW — for comparison with heat pump's minimum modulation (CIBSE DHDG 2026 section 5.7.2).
                 {minModulationTemp !== null && (
                   <span className="block mt-1">
                     At the specified minimum modulation of {minModKw} kW, minimum modulation will be reached
                     at approximately{' '}
-                    <span className={`font-semibold ${minModulationTemp < (project.referenceTemp ?? 10.6) ? 'text-amber-700' : 'text-gray-800'}`}>
+                    <span className="font-semibold text-gray-800">
                       {minModulationTemp.toFixed(1)}°C
                     </span>
                     {' '}outdoor temperature
                     {minModulationTemp < (project.referenceTemp ?? 10.6) && (
-                      <span className="text-amber-700"> — below Te,ref, heat pump will short-cycle through much of the heating season.</span>
+                      <span className="text-gray-600"> — below Te,ref, so the heat pump will cycle on/off in milder weather. This is normal and has little effect on efficiency provided run times stay reasonably long: check open system volume and system control settings on commissioning to avoid short cycling.</span>
                     )}
                     {minModulationTemp >= (project.referenceTemp ?? 10.6) && (
                       <span className="text-green-700"> — at or above Te,ref, modulation range is adequate across the heating season.</span>
