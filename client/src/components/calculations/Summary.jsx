@@ -16,13 +16,10 @@ import { api } from '../../utils/api';
 import { buildDesignParamsPayload } from '../../utils/projectPayloads';
 import { buildHeatLossPayload } from '../../utils/buildHeatLossPayload';
 import {
-  fitEta,
-  calculateSpaceHeatingScop,
-  calculateDHWScop,
-  calculateWholeSystemScop,
+  estimatePerformance,
   EMITTER_EXPONENTS,
+  DEFAULT_BALANCE_POINT,
 } from '../../utils/scopCalculations';
-import { dailyHotWaterDemand } from '../../utils/dhwCalculations';
 import HotWaterDesign from './HotWaterDesign';
 import CustomerDesignInfo from './CustomerDesignInfo';
 
@@ -47,7 +44,8 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
   );
   const [defrostPct, setDefrostPct] = useState(project.defrostPct ?? 5);
   const [emitterType, setEmitterType] = useState(project.scopEmitterType || 'radiator');
-  const [balancePoint, setBalancePoint] = useState(project.balancePoint ?? 12.5);
+  // Balance point is no longer user-editable — fixed at the 15.5 °C degree-day
+  // base (see scopCalculations.js). project.balancePoint is left in the DB, unused.
 
   // Tracks whether a save is currently in flight. While saving, we suppress
   // the useEffect sync so that onUpdateBatch → project prop change doesn't
@@ -79,10 +77,9 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
         ]);
       }
       setDefrostPct(project.defrostPct ?? 5);
-      setBalancePoint(project.balancePoint ?? 12.5);
       setEmitterType(project.scopEmitterType || 'radiator');
     }
-  }, [project.id, project.en14511TestPoints, project.defrostPct, project.balancePoint, project.scopEmitterType]);
+  }, [project.id, project.en14511TestPoints, project.defrostPct, project.scopEmitterType]);
 
   const [savingHeatPump, setSavingHeatPump] = useState(false);
 
@@ -125,7 +122,7 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
     setEditingHeatPump(false);
   };
 
-  // Auto-save SCOP inputs whenever test points, defrost, balance point or emitter type change
+  // Auto-save SCOP inputs whenever test points, defrost or emitter type change
   // Save test points only — never touches scalar fields to avoid cross-contamination.
   const handleSaveTestPoints = async (newTestPoints) => {
     const validPoints = newTestPoints.filter(p => p.cop !== '' && p.cop > 0);
@@ -147,18 +144,17 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
   // Save scalar SCOP fields only — explicitly carries current valid test points
   // through the payload so that buildDesignParamsPayload never overwrites the
   // DB column with a stale [] from project state.
-  const handleSaveScalarFields = async (newDefrostPct, newBalancePoint, newEmitterType) => {
+  const handleSaveScalarFields = async (newDefrostPct, newEmitterType) => {
     const validPoints = testPoints.filter(p => p.cop !== '' && p.cop > 0);
     isSavingRef.current = true;
     try {
       await api.updateDesignParams(project.id, buildDesignParamsPayload(project, {
         en14511TestPoints: validPoints,
         defrostPct: newDefrostPct,
-        balancePoint: newBalancePoint,
         scopEmitterType: newEmitterType,
       }));
       if (onUpdateBatch) {
-        onUpdateBatch({ defrostPct: newDefrostPct, balancePoint: newBalancePoint, scopEmitterType: newEmitterType });
+        onUpdateBatch({ defrostPct: newDefrostPct, scopEmitterType: newEmitterType });
       }
     } catch (err) {
       console.error('Failed to save SCOP scalar fields:', err);
@@ -285,38 +281,23 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
   );
 
   // ── SCOP Estimator calculations ───────────────────────────────────────────
-  const validTestPoints = testPoints.filter(p => p.cop !== '' && parseFloat(p.cop) > 0)
-    .map(p => ({ tAir: parseFloat(p.tAir), tFlow: parseFloat(p.tFlow), cop: parseFloat(p.cop) }));
-  const { eta, points: etaPoints } = validTestPoints.length >= 2
-    ? fitEta(validTestPoints)
-    : { eta: 0, points: [] };
-  const emitterN = EMITTER_EXPONENTS[emitterType]?.n ?? 1.3;
-  const shScop = eta > 0 && heatLossCoefficient > 0
-    ? calculateSpaceHeatingScop({
-        eta,
-        heatLossCoefficient,
-        avgInternalTemp,
-        externalTemp: project.externalTemp ?? -3,
-        designFlowTemp: project.designFlowTemp || 50,
-        designReturnTemp: project.designReturnTemp || 40,
-        emitterN,
-        defrostPct,
-        balancePoint,
-      })
-    : null;
-  const dhwDemand = dailyHotWaterDemand({
-    bedrooms:  project.mcsBedrooms,
-    occupants: project.mcsOccupants,
+  // Same call as buildHeatLossPayload.js, so screen and PDF always agree.
+  const perf = estimatePerformance({
+    testPoints,
+    emitterType,
+    defrostPct,
+    heatLossCoefficient,
+    avgInternalTemp,
+    externalTemp:     project.externalTemp ?? -3,
+    designFlowTemp:   project.designFlowTemp   || 50,
+    designReturnTemp: project.designReturnTemp || 40,
+    postcode:         project.customerPostcode,
+    bedrooms:         project.mcsBedrooms,
+    occupants:        project.mcsOccupants,
+    cylinderLitres:   project.mcsCylinderVolume,
   });
-  const dhwScop = eta > 0 && dhwDemand
-    ? calculateDHWScop({
-        eta,
-        dailyLitres:    dhwDemand.litres,
-        cylinderLitres: project.mcsCylinderVolume || 0,
-        storeTemp:      55,
-      })
-    : null;
-  const wholeScop = calculateWholeSystemScop(shScop, dhwScop);
+  const { validTestPoints, sh: shScop, dhw: dhwScop, whole: wholeScop } = perf;
+  const { eta, points: etaPoints, etaTable, defrostInData } = perf.fit;
 
   const [exporting, setExporting] = useState(false);
 
@@ -330,7 +311,6 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
         returnTemp:  project.designReturnTemp || 40,
         testPoints,
         defrostPct,
-        balancePoint,
         emitterType,
       });
 
@@ -792,10 +772,13 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
       <div className="bg-white rounded-lg shadow p-6">
         <h3 className="text-xl font-bold mb-1">Performance Estimator (SCOP)</h3>
         <p className="text-xs text-gray-500 mb-4">
-          Enter EN 14511 test points from the heat pump datasheet. A-5/W55, A7/W35 and A7/W55
-          are the standard conditions — all three are always published. The Carnot efficiency η
-          is fitted from these points and used to estimate SCOP across UK temperature bins
-          with building-specific weather compensation.
+          Enter COP test points from the heat pump datasheet. Where the product information
+          sheet gives EN 14825 part-load COPd values, prefer those (A −7 °C, B +2 °C, C +7 °C,
+          D +12 °C at the flow temperatures stated on the sheet) — they reflect how the unit
+          runs for most of the season. Otherwise use EN 14511 points (e.g. A-7, A2, A7 at
+          W35 and W55). Carnot efficiency η is worked out per outdoor temperature and
+          interpolated between points. A point at around +2 °C carries defrost in its
+          measured COP.
         </p>
 
         {/* Test point inputs */}
@@ -861,7 +844,10 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
         {/* Fitted η */}
         {eta > 0 && (
           <div className="bg-blue-50 rounded p-3 mb-4 text-xs text-blue-800 flex flex-wrap gap-4 items-center">
-            <span><span className="font-semibold">Fitted Carnot efficiency η:</span> {(eta * 100).toFixed(1)}%</span>
+            <span><span className="font-semibold">Carnot efficiency η by outdoor temp:</span>{' '}
+              {etaTable.map(r => `${r.tAir}°C ${(r.eta * 100).toFixed(1)}%`).join(' · ')}
+              <span className="text-blue-500"> (mean {(eta * 100).toFixed(1)}%)</span>
+            </span>
             {etaPoints.map((p, i) => (
               <span key={i} className="text-blue-600">
                 A{p.tAir}/W{p.tFlow}: COP {p.cop} → η {(p.eta * 100).toFixed(1)}%
@@ -873,11 +859,11 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
           </div>
         )}
 
-        {/* Emitter type + defrost + balance point */}
+        {/* Emitter type + defrost + demand basis */}
         <div className="grid grid-cols-3 gap-4 mb-5">
           <div>
             <label className="block text-sm font-semibold text-gray-700 mb-1">Emitter type</label>
-            <select value={emitterType} onChange={e => { setEmitterType(e.target.value); handleSaveScalarFields(defrostPct, balancePoint, e.target.value); }}
+            <select value={emitterType} onChange={e => { setEmitterType(e.target.value); handleSaveScalarFields(defrostPct, e.target.value); }}
               className="w-full border border-gray-300 rounded px-3 py-2 text-sm">
               {Object.entries(EMITTER_EXPONENTS).map(([k, v]) => (
                 <option key={k} value={k}>{v.label}</option>
@@ -887,29 +873,32 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
           </div>
           <div>
             <label className="block text-sm font-semibold text-gray-700 mb-1">Defrost penalty (%)</label>
-            <input type="number" step="0.5" min="0" max="15" value={defrostPct}
+            <input type="number" step="0.5" min="0" max="15"
+              value={defrostInData ? 0 : defrostPct}
+              disabled={defrostInData}
               onChange={e => setDefrostPct(parseFloat(e.target.value) || 0)}
               onBlur={e => {
                 const val = parseFloat(e.target.value) || 0;
                 setDefrostPct(val);
-                handleSaveScalarFields(val, balancePoint, emitterType);
+                handleSaveScalarFields(val, emitterType);
               }}
-              className="w-full border border-gray-300 rounded px-3 py-2 text-sm" />
-            <p className="text-xs text-gray-400 mt-1">Nominal %; scaled by outdoor temp. Typical 3–7%.</p>
+              className="w-full border border-gray-300 rounded px-3 py-2 text-sm disabled:bg-gray-100 disabled:text-gray-400" />
+            <p className="text-xs text-gray-400 mt-1">
+              {defrostInData
+                ? 'Not applied — a test point near +2 °C already includes defrost in its measured COP.'
+                : 'No test point near +2 °C, so defrost is added separately. Nominal %, peaking just above freezing. Typical 3–7%.'}
+            </p>
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1">Balance point (°C)</label>
-            <input type="number" step="0.5" min="5" max="15" value={balancePoint}
-              onChange={e => setBalancePoint(parseFloat(e.target.value) || 12.5)}
-              onBlur={e => {
-                const val = parseFloat(e.target.value) || 12.5;
-                setBalancePoint(val);
-                handleSaveScalarFields(defrostPct, val, emitterType);
-              }}
-              className="w-full border border-gray-300 rounded px-3 py-2 text-sm" />
+            <div className="block text-sm font-semibold text-gray-700 mb-1">Demand basis</div>
+            <div className="text-sm text-gray-700 border border-gray-200 rounded px-3 py-2 bg-gray-50">
+              {perf.degreeDays
+                ? `${perf.degreeDays} degree days (MCS 031, base ${DEFAULT_BALANCE_POINT} °C)`
+                : 'No degree days — check customer postcode'}
+            </div>
             <p className="text-xs text-gray-400 mt-1">
-              Outdoor temp below which heating runs. Default 12.5°C accounts for
-              internal &amp; solar gains offsetting demand at mild temperatures.
+              Same annual space-heating demand as the MCS 031 estimate. Gains are taken to
+              balance the heat loss at {DEFAULT_BALANCE_POINT} °C outdoors.
             </p>
           </div>
         </div>
@@ -921,8 +910,12 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
               <div className="bg-green-50 border-2 border-green-500 rounded-lg p-4 text-center">
                 <div className="text-xs text-gray-500 mb-1">Space Heating SCOP</div>
                 <div className="text-4xl font-bold text-green-700">{shScop.scop}</div>
-                <div className="text-xs text-gray-400 mt-1">incl. defrost</div>
-                <div className="text-xs text-green-600 mt-0.5">Without defrost: {shScop.scopNoDefrost}</div>
+                <div className="text-xs text-gray-400 mt-1">
+                  {defrostInData ? 'defrost included in test data' : 'incl. defrost'}
+                </div>
+                {!defrostInData && (
+                  <div className="text-xs text-green-600 mt-0.5">Without defrost: {shScop.scopNoDefrost}</div>
+                )}
               </div>
               <div className={`border-2 rounded-lg p-4 text-center ${dhwScop ? 'bg-blue-50 border-blue-400' : 'bg-gray-50 border-gray-200'}`}>
                 <div className="text-xs text-gray-500 mb-1">DHW SCOP</div>
@@ -933,8 +926,11 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
                       {dhwScop.dailyLitres} L/day demand · {dhwScop.cylinderLitres}L cylinder
                     </div>
                     <div className="text-xs text-blue-600 mt-0.5">
-                      Pasteurisation COP: {dhwScop.copPast}
+                      Reheat COP: {dhwScop.copReheat} · Pasteurisation COP: {dhwScop.copPast}
                     </div>
+                    {!dhwScop.lossesIncluded && (
+                      <div className="text-xs text-gray-400 mt-0.5">Cylinder standing losses not included</div>
+                    )}
                   </>
                 ) : (
                   <div className="text-sm text-gray-400 mt-4">
@@ -965,7 +961,10 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
               <div className="text-sm font-semibold text-gray-700 mb-2">Annual energy estimate</div>
               <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-xs text-gray-600">
                 <div className="flex justify-between border-b border-gray-200 pb-1">
-                  <span>Space heating demand</span>
+                  <span>
+                    Space heating demand
+                    {shScop.demandBasis === 'bins' && <span className="text-amber-600"> (bin estimate — no postcode)</span>}
+                  </span>
                   <span className="font-semibold">{shScop.totalHeatKwh.toLocaleString()} kWh</span>
                 </div>
                 <div className="flex justify-between border-b border-gray-200 pb-1">
@@ -975,7 +974,7 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
                 {dhwScop && (
                   <>
                     <div className="flex justify-between border-b border-gray-200 pb-1">
-                      <span>DHW heat demand</span>
+                      <span>DHW heat (draw-off + pasteurisation{dhwScop.lossesIncluded ? ' + losses' : ''})</span>
                       <span className="font-semibold">{dhwScop.totalDHWHeatKwh.toLocaleString()} kWh</span>
                     </div>
                     <div className="flex justify-between border-b border-gray-200 pb-1">
@@ -988,10 +987,14 @@ export default function Summary({ project, onUpdateProject, onUpdateBatch }) {
             </div>
 
             <p className="text-xs text-gray-400 italic">
-              Carnot efficiency model fitted from EN 14511 test data. Flow temperature derived
-              from building W/K via LMTD exponent method — specific to this building and emitter sizing.
-              UK bin hours per EN 14825 extended climate. This is an engineering estimate,
-              not a replacement for MCS compliance calculation.
+              Carnot efficiency model from datasheet COP points, interpolated by outdoor
+              temperature. Flow temperature from building W/K via the LMTD exponent method,
+              net of internal and solar gains — specific to this building and emitter sizing.
+              Annual space-heating demand from MCS 031 degree days; a UK temperature
+              distribution weights COP across the season. Hot water on the MIS 3005-D
+              draw-off basis. Not modelled: cycling below minimum modulation, pump and
+              controls power. This is an engineering estimate, not a replacement for the
+              MCS compliance calculation.
             </p>
           </div>
         ) : (

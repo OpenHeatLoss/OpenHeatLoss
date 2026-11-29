@@ -9,7 +9,7 @@
 //   returnTemp    — as above
 //   testPoints    — Summary passes its live (possibly unsaved) test point state
 //   defrostPct    — Summary passes its live state
-//   balancePoint  — Summary passes its live state
+//   (balancePoint is no longer an option — fixed at the degree-day base)
 //   emitterType   — Summary passes its live state
 //
 // When opts are not supplied, all values are derived from project fields
@@ -25,14 +25,7 @@ import {
   calculateBuildingVentilationEN12831,
 } from './en12831Calculations';
 import { calculateTransmissionLoss, calculateMinModulationTemp } from './calculations';
-import {
-  fitEta,
-  calculateSpaceHeatingScop,
-  calculateDHWScop,
-  calculateWholeSystemScop,
-  EMITTER_EXPONENTS,
-} from './scopCalculations';
-import { dailyHotWaterDemand } from './dhwCalculations';
+import { estimatePerformance, DEFAULT_BALANCE_POINT } from './scopCalculations';
 import { externalTempBasisText } from './designTemp';
 
 export function buildHeatLossPayload(project, opts = {}) {
@@ -136,68 +129,51 @@ export function buildHeatLossPayload(project, opts = {}) {
   // Resolved in priority order: opts (live component state) → project fields
   // (saved state). The customer pack never passes opts, so always uses saved
   // state. Summary passes its live state so the PDF matches what's on screen.
+  // Balance point is no longer an input: it is fixed at the 15.5 °C base of
+  // the MCS 031 degree days so demand and load shape share one gains assumption.
   const testPoints  = opts.testPoints  ?? project.en14511TestPoints ?? [];
   const defrostPct  = opts.defrostPct  ?? project.defrostPct        ?? 5;
-  const balancePoint = opts.balancePoint ?? project.balancePoint    ?? 12.5;
   const emitterType = opts.emitterType ?? (project.scopEmitterType  || 'radiator');
 
-  const validTestPoints = testPoints
-    .filter(p => p.cop !== '' && parseFloat(p.cop) > 0)
-    .map(p => ({ tAir: parseFloat(p.tAir), tFlow: parseFloat(p.tFlow), cop: parseFloat(p.cop) }));
-
-  const { eta } = validTestPoints.length >= 2
-    ? fitEta(validTestPoints)
-    : { eta: 0 };
-
-  const emitterN = EMITTER_EXPONENTS[emitterType]?.n ?? 1.3;
-
-  const shScop = eta > 0 && heatLossCoefficient > 0
-    ? calculateSpaceHeatingScop({
-        eta,
-        heatLossCoefficient,
-        avgInternalTemp,
-        externalTemp,
-        designFlowTemp:  project.designFlowTemp  || 50,
-        designReturnTemp: project.designReturnTemp || 40,
-        emitterN,
-        defrostPct,
-        balancePoint,
-      })
-    : null;
-
-  // Must match Summary.jsx — both use the shared 5.6.2 demand function.
-  const dhwDemand = dailyHotWaterDemand({
-    bedrooms:  project.mcsBedrooms,
-    occupants: project.mcsOccupants,
+  // Same call as Summary.jsx, so screen and PDF always agree.
+  const perf = estimatePerformance({
+    testPoints,
+    emitterType,
+    defrostPct,
+    heatLossCoefficient,
+    avgInternalTemp,
+    externalTemp,
+    designFlowTemp:   project.designFlowTemp   || 50,
+    designReturnTemp: project.designReturnTemp || 40,
+    postcode:         project.customerPostcode,
+    bedrooms:         project.mcsBedrooms,
+    occupants:        project.mcsOccupants,
+    cylinderLitres:   project.mcsCylinderVolume,
   });
-  const dhwScop = eta > 0 && dhwDemand
-    ? calculateDHWScop({
-        eta,
-        dailyLitres:    dhwDemand.litres,
-        cylinderLitres: project.mcsCylinderVolume || 0,
-        storeTemp:      55,
-      })
-    : null;
-
-  const wholeScop = calculateWholeSystemScop(shScop, dhwScop);
+  const { sh: shScop, dhw: dhwScop, whole: wholeScop, dhwDemand } = perf;
 
   const scop = shScop ? {
     shScop:            shScop.scop,
     shScopNoDefrost:   shScop.scopNoDefrost,
     shHeatKwh:         shScop.totalHeatKwh,
     shElecKwh:         shScop.totalElecKwh,
+    shDemandBasis:     shScop.demandBasis,        // 'degree_days' | 'bins'
+    degreeDays:        perf.degreeDays,
+    defrostInData:     perf.fit.defrostInData,
     dhwScop:           dhwScop ? dhwScop.dhwScop          : null,
+    dhwCopReheat:      dhwScop ? dhwScop.copReheat         : null,
     dhwCopPast:        dhwScop ? dhwScop.copPast           : null,
     dhwHeatKwh:        dhwScop ? dhwScop.totalDHWHeatKwh  : null,
     dhwElecKwh:        dhwScop ? dhwScop.totalElecKwh     : null,
+    dhwLossesIncluded: dhwScop ? dhwScop.lossesIncluded    : null,
     occupants:         project.mcsOccupants      || null,
     dailyLitres:       dhwDemand ? dhwDemand.litres : null,
     cylinderLitres:    project.mcsCylinderVolume  || null,
     wholeScop:         wholeScop ? wholeScop.wholeSystemScop : null,
     wholeTotalHeatKwh: wholeScop ? wholeScop.totalHeatKwh    : null,
     wholeTotalElecKwh: wholeScop ? wholeScop.totalElecKwh    : null,
-    defrostPct,
-    balancePoint,
+    defrostPct:        perf.fit.defrostInData ? 0 : defrostPct,
+    balancePoint:      DEFAULT_BALANCE_POINT,
     emitterType,
   } : null;
 

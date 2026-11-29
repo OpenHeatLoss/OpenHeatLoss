@@ -1,14 +1,17 @@
 # OpenHeatLoss — Backlog & Development Notes
 
-Last updated: 2026-11-11 (B27 minimum modulation temperature fix running on local dev, awaiting deploy; reference project re-baselined to 5.17 kW; SCOP W/K follow-up added)
+Last updated: 2026-11-22 (design options, export, sharing, multi-user, revisions, survey and calculation roadmap entries added; B27 closed; 2026-11-18 security handover and migration 029 merged — see Session log 2026-11-22; previous: 2026-11-11 B27 minimum modulation temperature fix running on local dev, awaiting deploy; reference project re-baselined to 5.17 kW; SCOP W/K follow-up added)
 
 ---
 
 ## Bug tracker
 
 ### Active
+(none)
+
+### Closed (November 2026)
 - B27 — Minimum modulation temperature inconsistent with the typical load —
-  FIX WRITTEN AND RUNNING ON LOCAL DEV 2026-11-11, NOT YET DEPLOYED. Reported
+  resolved, DEPLOYED (confirmed 2026-11-22; fix written 2026-11-11). Reported
   by a user by email with a Summary screenshot: typical load at Te,ref
   (9.9 °C) 2.33 kW, heat pump minimum modulation 1.85 kW, yet "minimum
   modulation will be reached at approximately 7.7 °C" with the amber
@@ -43,7 +46,8 @@ Last updated: 2026-11-11 (B27 minimum modulation temperature fix running on loca
   ~0.1 °C, so it cannot detect this bug. Keep a test case with slab floors
   or fixed-ΔT boundaries (like the reporting user's project) for B27
   regression checks.
-  Before deploy:
+  Deploy checklist (written before deploy; status of the open items not
+  recorded — tick off or move to Priority 1):
   - Check the server-side heat loss PDF template: it receives only
     minModulationTemp; if it has its own wording or threshold logic, make it
     match the screen.
@@ -57,6 +61,74 @@ Last updated: 2026-11-11 (B27 minimum modulation temperature fix running on loca
   Signal: two figures on one panel that contradict each other. When a new
   standard method arrives, find every existing calculation of the same
   quantity and retire or route it through one function.
+- Cross-account ownership fixes (security session 2026-11-18) — resolved.
+  Full detail in the Project handover note
+  claude/handover_security_ownership_2026-11-18.md.
+  Part 1 (server.js / database.js), deployed 2026-11-18; orphan-project check
+  returned no rows:
+  - Radiator specs PUT/DELETE: checks only ran when the caller type matched
+    the spec scope, so anonymous callers could edit/delete any company's
+    specs by id and registered callers any anonymous session's specs. The
+    shared library was NOT exposed (migration 005 renamed 'library' →
+    'global' and the old code blocked 'global'). Now ownsRadiatorSpec(spec,
+    req): deny by default; company → own company only; anonymous → own
+    session only; global/library → nobody.
+  - POST /api/projects now requireAuth; body clientId / installationAddressId
+    must belong to the caller's company (any clientId was accepted and the
+    other company's client details returned; anonymous calls created
+    ownerless projects and could set companyId).
+  - POST /api/projects/:id/addresses/link: address must belong to the
+    caller's company. POST /api/clients/:clientId/addresses: client must
+    belong to the caller's company.
+  - GET /api/projects/:id/u-values: ownership check added (closes the gap
+    previously tracked in SECURITY.md).
+  - getCompleteProject: anonymous callers need a matching session token
+    (projects with no company and no token were readable by any anonymous
+    visitor).
+  Part 2 (pdf-routes.js, routes/radiatorSchedule.js), deployed with
+  migration 029 (confirmed 2026-11-22):
+  - PDF temp file names were ${prefix}_${Date.now()}: two requests in the
+    same millisecond shared files (one user could receive another's PDF).
+    Now crypto.randomUUID().
+  - Content-Disposition built from customer names threw ERR_INVALID_CHAR for
+    non-Latin-1 names (e.g. Łukasz), failing the customer pack after every PDF
+    was generated; quotes/semicolons also broke it. Now ASCII fallback +
+    RFC 5987 filename*.
+  - Python generators killed after 60 s.
+  - radiatorSchedule: body radiatorSpecId must be a spec the caller can see
+    (global/library, own company, own anonymous session) — another company's
+    private spec could be referenced (details leaked via materials import;
+    ON DELETE CASCADE let that company's delete remove the row). 500s no
+    longer return raw error.message.
+  - Finding: PDF routes require auth and render the posted JSON; the only DB
+    read is the caller's own company. SECURITY.md's "verified via project
+    ownership" wording is inaccurate — see Priority 3, "Update SECURITY.md".
+  - Not changed: all PDF routes are requireAuth, so anonymous users cannot
+    export (assumed intentional).
+- Radiator and construction seed data corrections — migration 029,
+  deployed (confirmed 2026-11-22). Automated check: each row's W/m against
+  its (type, height) group median; monotonic by length; duplicates; W/m
+  rising with height. Simon confirmed all four anomalies are the
+  manufacturers' published (typo) figures.
+  Policy: correct an OVERSTATED output downward; keep UNDERSTATED outputs as
+  published (conservative, matches the datasheet an assessor checks), with a
+  note.
+  - Stelrad Classic Compact K1 600×2000: published 2234 W (= the 700×2000
+    figure, and > 600×2200 at 2156 W) → corrected to 1960 W (980 W/m ×
+    2.0 m). Existing designs using it show 274 W less per radiator — see
+    Priority 1, "Re-check projects using Stelrad K1 600×2000".
+  - Kept as published, notes added: Stelrad K1 450×2200 = 1603 W (series
+    ≈ 1663); K-Rad Type 11 300×800 = 366 W (≈ 418); K-Rad Type 22 900×400 =
+    908 W (≈ 980). Stelrad K3: clean.
+  - construction_library: duplicate Welsh band M as-built exposed floor row
+    (0.18 alongside the correct 0.15) deleted; seed JSON fixed. No FK
+    references construction_library rows. CWI "assumed as built" U rising
+    H 0.35 → I 0.45 is RdSAP's own rule, not an error.
+  - Only scope='global' rows changed; company copies of the spec untouched.
+    Corrected seed files: stelrad_classic_compact.json, k_rad_kompact.json,
+    construction_library.json.
+  BUG CLASS: published reference data trusted row by row. Check seeded
+  datasets against their own series (monotonic, per-metre medians) on import.
 
 ### Closed (June 2026 security session)
 - B22 — Unauthenticated access to project data via GET /api/projects/:id —
@@ -208,6 +280,14 @@ update flow. See Bug tracker (B25), the "Superseded calculation methods"
 design decision, and the Project handover note
 claude/handover_b25_air_permeability_2026-10-26.md.
 
+**Re-check projects using Stelrad Classic Compact K1 600×2000** (migration 029, 2026-11-22)
+Migration 029 corrected its global output from 2234 W to 1960 W. Any
+project scheduling it now shows 274 W less per radiator, so rooms may have
+moved from covered to short. Query which projects reference the global spec
+(radiator schedule rows → spec), re-check those rooms, and tell the owners
+of any issued designs that changed. Company copies of the spec were not
+changed — check whether any company copy still carries 2234 W.
+
 **Unsaved edits silently discarded by project reloads**
 About 25 actions reload the project from the DB, which throws away any
 unsaved edits in memory without warning. Users lose work with no sign that
@@ -335,6 +415,20 @@ into the project. Design question to resolve first: does the survey response
 create/update rooms and elements directly, or does it create a pending import
 the engineer reviews before applying? The latter is safer but more UI work.
 
+Extended 2026-11-22 — survey capture without a signal: many survey sites
+have no connection, so OHL is not used on site today (paper checklist, A3
+grid pad sketches, phone photos of key items such as the consumer unit and
+gas meter, then everything typed in at the desk). The survey form should
+work offline: save on the device as the survey goes (IndexedDB or similar —
+not localStorage alone, which is too small for photos), upload when back in
+signal, and survive the browser being closed. Photos attached to a room or
+element (consumer unit, gas meter, window labels, loft insulation depth),
+stored in R2 (see Storage architecture note). Upload is idempotent (each
+survey and photo carries a client-generated ID), so a retried upload never
+creates duplicates. The pending-import review screen above is where
+offline captures land. Aim: cut the desk input time (about 2.5 hours for a
+straightforward house).
+
 **Quote builder and RECC checklist — plan gating**
 The Materials & Quote tab currently shows the full quote builder and RECC
 checklist to all users including free/single-project plan. These features
@@ -448,6 +542,120 @@ report exports live), clearly labelled as "Full calculation data — CSV" and
 "Full calculation data — PDF". No plan gating — this is a core transparency
 feature appropriate for all user tiers.
 
+Additions (2026-11-22, design options roadmap):
+- **Project U-value library section** — every U-value record in the
+  project's library with name, value and source, including records not used
+  by any element. A reviewer sees the whole basis, not only what was applied.
+  In the CSV this is a second file (or a second sheet in a zip), since it does
+  not fit the one-row-per-element shape.
+- **Option to leave out customer details** (name, address, phone, email).
+  Default to leaving them out for exports meant for third parties (e.g. the
+  Retrofit West technical team reviewing installer calcs, or a customer
+  passing their design to an installer). Customer details are personal data;
+  an anonymised export avoids GDPR questions when the file is passed on.
+  The installation postcode/region is still needed for design temperatures —
+  export the climate region and design temps, not the address.
+- **Machine-readable companion**: the full JSON export (see "Project
+  serialiser" below) is the format for another tool, or OHL itself, to
+  import. CSV is for people checking the work; JSON is for machines.
+- Use case that drove this: a customer sharing their design with an
+  installer who uses another tool, and technical teams (e.g. Retrofit West)
+  checking the basis of installer calcs. Other tools show selected outputs
+  and do not allow the inputs to be exported — this is a positioning point
+  for the open-source approach.
+
+**Flow-temperature comparison of existing emitters (read-only)** (new 2026-11-22)
+Customers ask how well their existing emitters would work at different flow
+temperatures before deciding on upgrades. Today this means deleting and
+adding emitters, then reinstating the schedule. A read-only comparison
+removes that.
+
+What it shows: one table, rooms down the side, a column per flow
+temperature, each cell the room's coverage (% of emitter load) with the
+existing emitters, shortfall in W, and pass/fail colour. Uses the existing
+sufficiency calculation (checkRoomSufficiency / calculateOutputAtMWAT,
+including the connection factor fixed in B21) — no new calculation, no
+schema change, nothing saved.
+
+Choosing the columns: do not hard-code 55/50/45. Calculate the lowest flow
+temperature at which the existing emitters cover every room (the existing
+minimum-flow-temperature calculation), then step down in 5 °C steps (or a
+user-set step) to a floor. A leaky house gives 55/50/45; a well-insulated one
+gives 40/35/30. Allow the engineer to type extra columns.
+
+Assumptions to state on screen: system ΔT (flow − return) held at the
+project value for every column; n-exponent fixed at 1.3 (see "Per-model EN
+442 n-exponent selection") — the error from that grows as MWAT drops, so
+note it at the low columns.
+
+Printable: a one-page PDF of the table for the customer (pairs with the
+"Options summary" idea below). This is step 1A; proposed upgrades per flow
+temperature, each with its own MCS 031, is the scenarios work (Priority 3,
+"Scenarios inside a project").
+
+**Room temperature comparison column — minimum vs chosen design temperatures** (new 2026-11-22)
+Show each room's heat loss at the minimum design temperature (CIBSE DHDG
+table value for the room type) beside the heat loss at the chosen design
+temperature, plus generator load in both columns. Tells the customer whether
+their comfort choice, not the fabric, is what decides the heat pump size
+and emitter upgrades. Calculated display only, nothing saved.
+
+TRAP — boundary ΔT: boundaries are stored as customDeltaT = Ti − Tadjacent
+(see Design decisions, "Unheated space / party wall delta T"). Recalculating
+at a lower Ti with the stored ΔT moves the adjacent temperature with it,
+which is wrong. The minimum-temperature column must derive
+Tadjacent = Ti,chosen − customDeltaT and hold it fixed. For elements between
+two heated rooms, the room next door is also at its minimum temperature, so
+the ΔT must come from both rooms' minimum temperatures. Get this wrong and
+the figures look plausible but are wrong (B25 bug class). Write a test case
+with an internal wall between rooms at different temperatures and a
+fixed-ΔT boundary to an unheated space.
+Needs: a room-type → minimum design temperature lookup (reference constant
+in utils, per the Design decision on reference data), and the room type
+recorded on each room (check whether it already is).
+
+**Project serialiser — duplicate project, JSON export/import, reference fixture** (new 2026-11-22)
+One server-side function that serialises a whole project (design_params,
+rooms, elements, segments, project U-value library, emitter schedule,
+radiator specs referenced, pipe sections and fittings, MCS 020/031 inputs,
+materials list, quote) to JSON, and one that rebuilds a project from it in a
+single transaction. Three features from one piece of code:
+
+1. **Duplicate project** — for design options until scenarios exist.
+   Variant group: new projects.parent_project_id and a variant label
+   ("Option A", "Option B"). Shown grouped under the parent on the dashboard
+   and Kanban, not as separate jobs. Variants should not count against plan
+   project limits. Duplicate copies the heat loss, so a correction in one
+   variant does not reach the others — show "duplicated from X on date" on
+   the variant so the engineer knows. Choose per copy whether to include the
+   quote and quote snapshots (usually not).
+2. **JSON export/import** — open-data portability; the machine-readable
+   companion to the calculation-basis CSV. Import goes into the caller's
+   company only. Include a schema version field in the JSON from day one.
+3. **Reference project fixture** — export the reference project once and let
+   the Playwright suite restore it before each run (see Testing, "Reference
+   project drifted silently").
+
+Rules:
+- Import/duplicate must create design_params through
+  designParams.createForProject, never raw inserts (see Priority 3, "design_params
+  q50 column default disagrees with the method default").
+- New IDs everywhere, with an old → new map for foreign keys (elements →
+  rooms, child elements → parent wall, pipe sections → rooms, materials →
+  radiator schedule rows).
+- Radiator specs: company/global specs are referenced, not copied; on
+  import into another company, a spec the caller cannot see must be copied
+  into the caller's company or the import refused (see the radiatorSpecId
+  check in claude/handover_security_ownership_2026-11-18.md).
+- U-values: anchored to named library records (Design decision "U-value
+  manual override — not implemented") — copy the project library records,
+  keeping names and sources.
+- Security checklist (DEVELOPMENT_PRINCIPLES.md §4.6): source project
+  ownership on export/duplicate; every ID in an imported file is untrusted.
+- Add any new table to the serialiser when it is added to the schema — put
+  this in the four-layer rule checklist, or the serialiser silently drops it
+  (same bug class as the api.updateRoom payloads).
+
 ### Priority 2 — Before first company subscriber
 
 ~~**Company details settings tab**~~ — DONE (June 2026)
@@ -506,6 +714,17 @@ sets password, gets linked to company_id), view active users, and
 deactivate users. Requires transactional email (Resend recommended).
 Role model: admin | user (simple two-tier is enough for now).
 
+Extended 2026-11-22 — per-project access within a company: from the Users
+section of company admin, an admin can set a user's access to all company
+projects or to selected projects, as read-only or edit. Several users have
+asked for multi-user accounts; this is a core paid (multi-project plan)
+feature. Uses the same access model as customer sharing — see Priority 3,
+"Project access model". Do not build a separate permission check for this.
+Before two people can edit one project, the save version check (Priority 3)
+must be in place, or the last save silently wins.
+Deactivating a user must keep their name on what they did (designer of
+record on issued designs); deactivate, never delete.
+
 **Customer project share**
 Engineer sends a share link to the client. Link opens a read-only HTML page
 (or tab-based view matching the current tool style) showing:
@@ -523,6 +742,149 @@ Implementation options:
 
 This is a meaningful differentiator — the leading tools do this but their
 shared view is a single long page that's hard to navigate.
+
+Extended 2026-11-22 — two-way sharing by email:
+- Either side can share: an installer shares with their customer, or a
+  customer (registered free/single-project user) shares their own project
+  with an installer by entering the installer's email.
+- Sharing between accounts in different companies is READ-ONLY, plus an
+  "Import a copy into my account" button (uses the Project serialiser,
+  Priority 1). Edit access is only within a company (User management).
+  Reasons, recorded so this isn't reopened casually:
+  - Designer of record: a customer editing an installer's issued MCS design
+    would change the figures issued under the installer's name.
+  - Concurrency: reloads discard unsaved edits and room/design-params PUTs
+    replace the whole record (Priority 3), so two editors in two companies
+    would silently overwrite each other.
+  - Ownership and billing: an imported copy belongs to the importer's
+    company and counts against their plan; the original is unchanged.
+- An email that isn't a registered user gets an invitation; access is granted
+  when they register with that email. Anonymous projects cannot be shared
+  (the customer registers first — also a sign-up route).
+- Owner can see who has access and revoke it. Log share, revoke and import
+  events.
+- Token link (above) and account share are two ways to grant read access
+  through the same access model (Priority 3, "Project access model"), not two
+  separate systems.
+- What a read-only viewer sees: customer → the customer view above; installer
+  receiving a customer's project → the full project read-only, including
+  inputs (the calculation-basis export is available to them).
+- Plan gating: keep read-only sharing free — it is part of the open-data
+  position, and every shared design shows OHL to another installer.
+
+**Quote versions — view and issue a saved quote** (new 2026-11-22)
+quote_snapshots exist (immutable JSONB per snapshot). Wanted: open any saved
+snapshot in the same Quote screen as the current quote (read-only, clearly
+labelled "Saved version — date/label"), compare it with the current quote,
+and generate the quote pack from it. Optionally "restore as current quote".
+Driver: one customer went initial design & quote → all column radiators →
+back to panels with accepted shortfall → heat pump location changes. Each
+change took a long time to rework.
+Check first (upload QuoteBuilder.jsx and the snapshot create/read routes):
+what a snapshot actually stores. The quote pack also pulls the live MCS 031,
+emitter schedule and possibly MCS 020; issuing an old quote against emitters
+that have changed since produces a mixed pack. Either the snapshot captures
+those too, or the pack from a snapshot must refuse/warn when they have
+changed since the snapshot. Changes to emitters and heat pump location are
+beyond what a quote version can hold — that is the scenarios work
+(Priority 3). Not a big priority on its own.
+
+**Automatic payment-stage recalculation** (new 2026-11-22)
+The payment schedule (deposit, further advance, balance minus BUS grant)
+does not recalculate when the quote total changes; stages have to be updated
+by hand and are easy to forget. Store each stage as a rule (percentage of
+total, or fixed amount, or "balance") and calculate the amounts from the
+current total. Existing quotes keep their stored amounts (per-item markup
+precedent: never silently change an issued quote); new quotes, or a quote the
+engineer explicitly switches over, use the rule. Show a warning on any quote
+whose stored stages no longer add up to the total. Deposit cap rules
+(Consumer Contracts / MCS, as used in the quote pack) can be checked against
+the calculated deposit.
+
+**Issued design revisions** (new 2026-11-22)
+When a design or quote is sent, freeze the whole thing as a revision:
+"Rev A — issued 12 Nov to customer". Later changes become Rev B on the next
+issue. A revision records what was issued (heat loss report figures,
+emitter schedule, MCS 031 and MCS 020 snapshots, quote snapshot, the
+customer pack PDF itself or the data that generated it), who issued it, to
+whom and when. Gives MCS an audit trail and joins the separate pieces that
+already exist (quote_snapshots, MCS 031/020 snapshots) into one record, so
+a pack can never mix versions (see "Quote versions" above).
+- The project shows its current revision and whether anything has changed
+  since it was issued ("changed since Rev A: 2 rooms, emitter schedule"),
+  extending the pipe-section staleness pattern.
+- Issued revisions are never edited or deleted (per-item markup precedent).
+- With scenarios (Priority 3), a revision belongs to a scenario.
+- With multi-user (User management), the issuer is the designer of record.
+- Store the generated PDF in R2 so "what exactly did the customer receive"
+  can be answered years later, even after generator code changes.
+Most useful single addition from the 2026-11-22 roadmap session.
+
+**Options summary for the customer** (new 2026-11-22)
+A one-page PDF (and a section of the customer share) comparing options side
+by side: flow temperature, rooms short and by how much, emitter changes,
+heat pump, SCOP, annual kWh and running cost, and price. This is the
+document customers actually decide on — the column-vs-panel customer
+needed exactly this. Works first from the flow-temperature comparison and
+duplicate-project variants (Priority 1), later from scenarios.
+PREREQUISITE: fix "SCOP estimator uses the W/K line through zero load"
+(Priority 4 — move it ahead of this). Comparing options makes small SCOP
+errors decide the choice between them.
+
+**Running cost from a tariff** (new 2026-11-22)
+Turn annual kWh into pounds: standing charge, unit rate, optional
+time-of-use rates (share of heat pump use in each band), and the customer's
+current fuel for comparison (gas unit rate and standing charge, or annual
+gas bill / kWh if known). Customers decide on pounds, not SCOP. Feeds the
+options summary and the customer pack. State that it is an estimate and the
+tariff used; tariffs are user inputs, not reference data. Links to the
+measured-vs-calculated check (Priority 4), which uses the same gas usage
+figures.
+
+**Design completeness checklist for each project** (new 2026-11-22)
+A panel showing what is done and what is next: heat loss, emitter sizing,
+pipe sizing, MCS 020, MCS 031, DHW, quote — with gaps and stale items
+flagged before anything is issued (e.g. pipe sections stale, MCS 031
+snapshot older than the heat loss, rooms short with no accepted-shortfall
+note). Cuts checking time, steers free users past heat loss & summary (where
+most stop today), and gives the MCS MIS 3005-D checks a natural home. Derive
+every item live from the project — store nothing, so it cannot drift.
+Pairs with issued design revisions (block or warn on issue when items are
+open) and with the RECC checklist rework (same idea at quote level).
+
+**Faster input — duplicate a room or floor, apply a construction to many elements** (new 2026-11-22)
+Check first what OHL already has. Wanted if not: duplicate a room (with
+elements and segments) and a whole floor; select several elements and set
+one U-value record (or element type, or thermal bridging) on all of them;
+"replace U-value X with Y everywhere in this project". Aim: the 2.5-hour
+desk input on repetitive houses. Bulk changes must go through the same save
+path as single edits (not a new hand-rolled payload) and recalculate
+exposed envelope where needed (B17–B19 bug class).
+
+**Bay window function** (new 2026-11-22)
+Bays are broken into segments by hand today. A spec has been drafted ("OHL
+bay window function: spec"); Simon to review its open questions and worked
+examples, then build. Same family as the existing single-slope / vaulted
+ceiling and room segment functions. Not a drawing-based input (decision:
+OHL avoids floor-plan drawing input — irregular shapes, mansards and mixed
+constructions made it a pain).
+
+**Standard kit list for each heat pump model** (new 2026-11-22)
+A saved kit list per heat pump model (unit, cylinder, controls, valves,
+fittings, ancillaries) that loads into the materials list in one go, so the
+whole order can go to one supplier and arrive on one pallet, even if it
+sometimes costs a little more. Company-scoped, same shape as
+materials_library. Applies the company category markup defaults on import
+(as the radiator schedule import does).
+
+**Review comments on a shared project** (new 2026-11-22)
+For design checks for other installers: an installer shares a project
+read-only (Customer project share) and the reviewer leaves comments on the
+project, a room or an element, which the owner sees and resolves. Turns
+sharing into a route for a design-check service without OHL looking like a
+sales channel. Depends on the project access model (Priority 3). Comments
+need their own access rule: a read-only viewer may comment only if the
+owner allows it.
 
 **In-app help**
 The tool contains significant domain knowledge that many users won't have.
@@ -589,13 +951,79 @@ users do not find the tab, find it too hard, or do not need it.
 
 ### Priority 3 — SaaS infrastructure (before scaling beyond ~5 companies)
 
-**Full sub-resource ownership verification**
+**Full sub-resource ownership verification + project access model** (merged 2026-11-22)
 Currently rooms, elements, u-values etc. use lightweight project-lookup helpers
 (getProjectIdForRoom etc.) to check company ownership. This is correct but not
 bulletproof — a malicious request with a valid session but wrong company_id
 could theoretically probe. Before multi-company scale, every sub-resource PUT/
 DELETE should join back to projects.company_id and verify against req.user.companyId.
 One session to do this systematically across server.js.
+
+Merged with the access model needed for sharing and multi-user (2026-11-22),
+so the routes are reworked once, not twice:
+- New table project_access (project_id, user_id or company_id, or a share
+  token; role 'read' | 'edit'; granted_by; created_at; revoked_at).
+- Owning company keeps implicit full access (projects.company_id). Company
+  users' per-project access comes from User management; cross-company and
+  token shares are read-only (Customer project share).
+- Replace ownsProject with two helpers, canRead(project, req) and
+  canEdit(project, req), deny by default (same shape as ownsRadiatorSpec in
+  the 2026-11-18 security work). Every GET uses canRead, every
+  POST/PUT/DELETE canEdit, every sub-resource joins back to its project
+  first.
+- Update the SECURITY.md route registry for every route in the same pass.
+- Row-level security (below) can then mirror project_access.
+- Which features need which role (e.g. generating a quote pack or MCS 031
+  is an edit action; exports are read) — decide per route and record it in
+  SECURITY.md.
+
+**Save version check before multi-user edit** (new 2026-11-22)
+Optimistic concurrency: rooms, elements, design_params, emitter rows and
+quotes carry an updated_at (or integer version); every PUT sends the version
+it loaded, and the server refuses the save (409) if the record has changed
+since. The client shows "changed by X since you opened it" and reloads that
+record, never the whole project, so other unsaved edits are kept. Required
+before two users can edit one project (User management). Pairs with "Single
+design_params save path with a saved snapshot" and "Room and design-params
+updates replace the whole record" — do those first or together.
+
+**Scenarios inside a project ("Option C")** (new 2026-11-22; earlier
+design discussion: first-class scenario records with their own design
+params and emitter schedules, emitter snapshot as precursor)
+The long-term model for design options. Options vary at two layers:
+- Fabric layer — rooms, elements, U-values, room temperatures: the heat
+  loss. Shared by every scenario; one source of truth.
+- System layer — flow/return temperatures, emitter schedule (existing
+  kept / existing replaced / new), heat pump model and location (MCS 020
+  inputs), pipe sections, MCS 031 snapshot, materials list and quote: one
+  set per scenario.
+One scenario is marked as the design (used for the Kanban, the customer
+pack and submission); others are options. Each can issue its own MCS 031
+and quote. The customer share shows the scenarios side by side.
+Depends on: the single design_params save path (flow temperature lives in
+design_params); pipe section staleness per scenario; materials import per
+scenario; MCS 031/020 snapshots gaining scenario_id. Migration: every
+existing project gets one scenario holding its current system-layer data.
+Sequencing: ship duplicate project (Priority 1) first and use it on real
+jobs; what actually varies between options in practice decides this data
+model. Not something to design before then.
+
+**Quote reference numbers counted across all companies** (found 2026-11-18)
+Quote references use a global COUNT of this year's quotes, so the number
+leaks quote volume between tenants and two companies can collide. Needs a
+per-company sequence (e.g. company_quote_sequences row per company per
+year, incremented in the same transaction as the quote insert) before wider
+SaaS. Existing references stay as issued.
+
+**Update SECURITY.md after the 2026-11-18 security session**
+Route registry to match: radiator spec PUT/DELETE (ownsRadiatorSpec), POST
+/api/projects (requireAuth, client/address ownership), address link and
+client address routes, GET u-values (gap closed), getCompleteProject
+anonymous token rule, radiatorSchedule radiatorSpecId check. Correct the
+PDF routes wording ("verified via project ownership" → requireAuth, render
+posted JSON, only DB read is the caller's own company). Also check
+SMOKE_TEST.md section 11: it lists the GET u-values route as a known open
+gap, now closed.
 
 **api.updateQuote / PUT /api/quotes/:id payload audit**
 The quotes update handler in server.js uses the same hand-rolled, manually-
@@ -635,6 +1063,8 @@ createForProject, which sets both explicitly. If another way to create a
 project is added (import, public API), it could inherit a method and q50
 that disagree. Fix then, or before: ALTER q50 SET DEFAULT 8.6 in a migration,
 or route every create through createForProject.
+(2026-11-22: the Project serialiser in Priority 1 is that "other way to
+create a project" — fix this in the same piece of work.)
 
 **Single design_params save path with a saved snapshot**
 The app has eight separate places that save design_params (App.jsx: main
@@ -743,6 +1173,48 @@ document the simplification. Also: avgInternalTemp is an unweighted mean
 across rooms (a small 22 °C bathroom counts the same as the lounge); weight
 by load or area if the W/K figure is kept. Upload scopCalculations.js to
 start. Note SCOP feeds the customer pack and quote pack PDFs.
+(2026-11-22: prerequisite for "Options summary for the customer" and
+"Running cost from a tariff" in Priority 2 — do this before either.)
+
+**Measured vs calculated check** (new 2026-11-22)
+Use the customer's gas (or oil) usage to check the calculated heat loss:
+annual or monthly consumption, boiler efficiency, DHW share removed, and
+degree days for the location and period, giving an estimated heat loss
+coefficient to compare with the calculated one. Show the comparison and the
+assumptions; hold both lightly (neither method is the truth). Differentiates
+OHL from tools that never test their own accuracy. Later: measured heat
+loss from installed systems and air permeability tests (e.g. pulse test).
+Shares gas usage inputs with "Running cost from a tariff".
+
+**Commissioning results back into the project** (new 2026-11-22)
+Record what the installed system actually does against the design: flow
+and return temperatures at known outdoor temperatures, measured room
+temperatures, weather compensation settings, and the first winter's COP or
+SCOP (from monitoring such as Open Energy Monitor or the manufacturer's
+cloud data, typed in or imported). Shown beside the design figures. Closes
+the measured-vs-calculated loop and produces case-study evidence from real
+jobs. Ties to the commissioning tools suite (tools.openheatloss.com) and the
+weather compensation cut-off item.
+
+**Wall-to-ground and basement floors** (new 2026-11-22)
+Needed on three projects so far. Current reduced-method version uses
+RdSAP-type defaults for basements; proper ground values (walls and floors
+below ground level) belong in the full BS EN 12831 mode below. Decide
+whether an interim reduced-method version is needed sooner, given how often
+it comes up. Follow the verifiability principle: methods a user can check
+from affordable public sources (CIBSE DHDG), not standards they won't have
+to hand.
+
+**U-value build-up from layers** (new 2026-11-22)
+Build an element's U-value from its layers (material, thickness,
+conductivity or resistance, surface resistances, bridged layers) using CIBSE
+DHDG resistances and method, saved as a named U-value library record (keeps
+the "U-value manual override — not implemented" audit trail). MCS accepts a
+built-up U-value provided resistances and method comply with CIBSE DHDG.
+Reason: since RdSAP values were adopted, U-values are noted by general
+composition rather than the real wall build-up, which risks sloppiness.
+Prototype in a spreadsheet first, then build. Export the layers in the
+calculation-basis export.
 
 **Re-check help text against any later DHDG corrigendum (B25)**
 Several screens now cite DHDG-2026-1-COR-001 and the renumbered Tables
@@ -786,6 +1258,9 @@ a UI feature to surface those values during project setup.
       for panel radiators). Allow engineer to select exponent from radiator spec or
       enter manually. Relevant range: ~1.1 (UFH/fan coil) to ~1.5 (column radiators).
       Affects derated output calculation at low flow temperatures.
+      (2026-11-22: matters more once the flow-temperature comparison exists —
+      its low-temperature columns are where a fixed n=1.3 is least accurate,
+      especially for column radiators.)
 
 **Emitter sizing — rooms with both UFH and radiators**
 Currently the bathroom case (UFH + towel rail) is not handled cleanly.
@@ -830,6 +1305,8 @@ project, and a reference-state check (MVHR off, Master Bedroom bridging
 value) added to section 5. Worth considering: a read-only / locked flag on
 the reference project, or exporting it as a fixture that the Playwright
 suite restores before each run.
+(2026-11-22: the Project serialiser in Priority 1 produces that fixture, and
+duplicate project makes "experiment on a copy" one click.)
 
 ---
 
@@ -866,6 +1343,19 @@ pattern.
 ---
 
 ## Design decisions (rationale recorded)
+
+**Design options: duplicate first, scenarios later; cross-company sharing is read-only** (2026-11-22)
+Options a customer asks for (flow temperatures, emitter types, accepted
+shortfalls, heat pump location) almost all change the system layer, not the
+heat loss. The end state is scenarios inside one project sharing one heat
+loss (Priority 3). Duplicate project (Priority 1) is the first step because
+it reuses everything that exists today; its known weakness (a fabric
+correction in one variant does not reach the others) is accepted and shown
+on screen. Cross-company sharing is read-only plus import-a-copy, never
+co-editing: it keeps the designer of record clear, avoids concurrent
+overwrites, and keeps ownership and billing simple. Edit access exists only
+within a company. Sharing, user management and token links use one access
+model (project_access, canRead/canEdit).
 
 **Superseded calculation methods — freeze the intermediate, never dual-path**
 Established 2026-08 handling the CIBSE DHDG 2026 corrigendum (B25). First
@@ -1092,6 +1582,8 @@ spread wins. See B15 and B16 for examples of this pattern causing bugs.
 - React state / App.jsx: camelCase
 - Translation: App.jsx loadProject() maps DB → camelCase
 - Any new field: migration → database.js → App.jsx loadProject() → App.jsx save handler
+- Any new TABLE holding project data: also add it to the Project serialiser
+  (export, duplicate, import) once that exists (2026-11-22)
 
 ### Quote → materials relationship
 Materials list is internal cost tracking. Quote shows category totals to
@@ -1102,6 +1594,56 @@ Snapshots capture the full state at a point in time.
 ---
 
 ## Session log
+
+### 2026-11-22 — Roadmap: design options, export, sharing, multi-user (planning only, no code)
+
+- Simon's list for the multi-project (paid) plan: flow-temperature
+  scenarios with existing emitters, full export including the U-value
+  library, two-way sharing by email, per-project user access, viewing and
+  issuing saved quotes, minimum vs chosen room temperatures. Driver: one
+  customer's sequence of options (initial → column radiators → panels with
+  shortfall → heat pump location) took a long time to rework in OHL.
+- Key finding: almost all options change the system layer, not the heat
+  loss. Recorded as a Design decision ("Design options: duplicate first,
+  scenarios later; cross-company sharing is read-only").
+- Added: Flow-temperature comparison (P1), Room temperature comparison with
+  the boundary-ΔT trap (P1), Project serialiser / duplicate / JSON (P1),
+  Quote versions view and issue (P2), Automatic payment-stage recalculation
+  (P2), Save version check (P3), Scenarios inside a project (P3).
+- Extended: Calculation basis export (U-value library, leave out customer
+  details, JSON companion), User management (per-project roles), Customer
+  project share (two-way, read-only plus import-a-copy), Full sub-resource
+  ownership verification (merged with the project access model), q50
+  default note, n-exponent note, reference fixture note, field naming
+  convention.
+- Suggested order: flow-temperature comparison → room temperature column →
+  serialiser and duplicate → calculation-basis export → quote versions →
+  access model → user management → sharing → scenarios.
+- Second pass, same session — added: offline survey capture (extends Survey
+  load-back, P1); issued design revisions, options summary, running cost
+  from a tariff, design completeness checklist, faster input (duplicate
+  room/floor, bulk U-value), bay window function, standard kit list per heat
+  pump model, review comments on a shared project (all P2); measured vs
+  calculated check, commissioning results, wall-to-ground and basement
+  floors, U-value build-up from layers (P4). SCOP W/K fix marked as a
+  prerequisite for the options summary and running cost.
+- Housekeeping, same session: B27 confirmed deployed and moved to Closed;
+  2026-11-18 security handover merged (cross-account ownership fixes,
+  Part 2 PDF/radiator schedule fixes, migration 029 seed data corrections,
+  all deployed); follow-ups added —
+  re-check Stelrad K1 600×2000 projects (P1), per-company quote reference
+  sequence (P3), SECURITY.md update (P3).
+
+### 2026-11-18 — Cross-account ownership fixes, route review, seed data check
+
+- Part 1 (server.js / database.js) deployed 2026-11-18 evening: radiator
+  spec ownership, POST /api/projects auth and client/address ownership,
+  address link and client address checks, GET u-values check,
+  getCompleteProject anonymous token rule. Orphan-project check: no rows.
+- Part 2 (pdf-routes.js, radiatorSchedule.js) and migration 029 built and
+  tested on Postgres 16; both deployed (confirmed 2026-11-22).
+- Detail in Bug tracker (Closed, November 2026) and
+  claude/handover_security_ownership_2026-11-18.md.
 
 ### 2026-11-11 — B27 minimum modulation temperature
 
