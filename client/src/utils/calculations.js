@@ -344,6 +344,42 @@ export const calculateSegmentCeilingArea = (seg) => {
 };
 
 /**
+ * Calculate the area (m²) of ONE shaped end face of a pitched segment.
+ *
+ * The roof profile (trapezoid for mono_pitch, pentagon for dual_pitch) lies in
+ * the width × height plane, so the shaped faces sit at the two ENDS of the
+ * length and are W wide. There are two per segment (one at each end).
+ *
+ *   mono_pitch: trapezoid  = ½ × (h_low + h_high) × w
+ *   dual_pitch: gable      = (h_low + ½ × (h_high − h_low)) × w
+ *                          = ½ × (h_low + h_high) × w   (same formula)
+ *   flat:       rectangle  = h × w
+ *
+ * Invariant: endWallArea × length === calculateSegmentVolume(seg).
+ *
+ * The faces running ALONG the length are plain rectangles:
+ *   mono_pitch: low wall l × h_low, high wall l × h_high
+ *   dual_pitch: two eaves walls, each l × h_low
+ *
+ * Accepts both camelCase (React state) and snake_case (raw DB rows).
+ * @param {Object} seg — { length, width, ceilingType|ceiling_type, heightLow|height_low, heightHigh|height_high }
+ * @returns {number} Area of one end face in m²
+ */
+export const calculateSegmentEndWallArea = (seg) => {
+  const w        = seg.width ?? 0;
+  const ceilType = seg.ceilingType ?? seg.ceiling_type ?? 'flat';
+  const hLow     = seg.heightLow   ?? seg.height_low   ?? 0;
+  const hHighRaw = seg.heightHigh  ?? seg.height_high  ?? null;
+  if (!w || !hLow) return 0;
+  if (ceilType === 'mono_pitch' || ceilType === 'dual_pitch') {
+    const hHi = hHighRaw ?? hLow;
+    return 0.5 * (hLow + hHi) * w;
+  }
+  // flat
+  return w * hLow;
+};
+
+/**
  * Sum volume (m³) across all segments for a room.
  * @param {Array} segments
  * @returns {number} Total volume in m³
